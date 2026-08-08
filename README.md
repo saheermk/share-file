@@ -78,9 +78,24 @@ cd android/
 
 The output APK is located at: `android/app/build/outputs/apk/debug/app-debug.apk`
 
+### Git Tagging & Release Workflow
+
+Pushing a git tag (`v*`) triggers GitHub Actions to automatically build and create a GitHub Release:
+
+```bash
+# Commit changes & create annotated release tag
+git add -A
+git commit -m "v3.0.7 patch update"
+git tag -a v3.0.7 -m "Release v3.0.7"
+
+# Push main branch and tags to GitHub
+git push origin main --tags
+```
+
 ---
 
 ## License & Credits
 
 Developed by [saheermk](https://saheermk.pages.dev).  
 For detailed API references and internal architecture, see [DOCS.md](DOCS.md).
+

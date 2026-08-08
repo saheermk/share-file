@@ -198,6 +198,31 @@ The output APK binary is generated at:
 
 ---
 
+## 7. Versioning & Release Automation
+
+The project uses GitHub Actions (`.github/workflows/release.yml`) to automatically build and publish APK releases whenever a version tag (`v*`) is pushed to the repository.
+
+### Release & Git Tagging Steps
+
+```bash
+# 1. Update versionName in android/app/build.gradle and version strings in FileServer.java / WebInterface.java
+
+# 2. Verify local release build
+cd android/
+./gradlew assembleRelease -x lint
+
+# 3. Commit changes and create an annotated Git tag (e.g. v3.0.7)
+git add -A
+git commit -m "v3.0.7 patch update"
+git tag -a v3.0.7 -m "Release v3.0.7"
+
+# 4. Push commit and tag to GitHub to trigger CI/CD release build
+git push origin main --tags
+```
+
+---
+
 ## License & Credits
 
 Developed by [saheermk](https://saheermk.pages.dev).
+
