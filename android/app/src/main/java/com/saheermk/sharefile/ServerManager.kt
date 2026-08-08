@@ -1,8 +1,12 @@
 package com.saheermk.sharefile
 
 import android.content.Context
+import android.net.Uri
 import android.os.Environment
+import android.provider.MediaStore
+import android.provider.OpenableColumns
 import java.io.File
+import java.io.FileOutputStream
 import androidx.compose.runtime.*
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -22,6 +26,16 @@ data class ClientInfo(
     val isOnline: Boolean get() = (System.currentTimeMillis() - lastActive) < 15000 // 15 seconds threshold
 }
 
+data class TransferHistoryItem(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val type: String, // "SENT" or "RECEIVED"
+    val fileName: String,
+    val filePath: String,
+    val fileSize: Long,
+    val clientIp: String,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
 /**
  * Singleton to manage the FileServer instance across MainActivity and KeepAliveService.
  */
@@ -29,6 +43,8 @@ object ServerManager {
     var fileServer: FileServer? = null
     val logs = mutableStateListOf<String>()
     val connectedClients = mutableStateMapOf<String, ClientInfo>() // IP to ClientInfo
+    val transferHistory = mutableStateListOf<TransferHistoryItem>()
+    private var appContext: Context? = null
     var isRunning by mutableStateOf(false)
     var serverUrl by mutableStateOf("")
     var maxConnections by mutableIntStateOf(0)
@@ -39,7 +55,63 @@ object ServerManager {
     val customClientSettings = mutableStateMapOf<String, Pair<Boolean?, Boolean?>>() // IP -> (ModAllowed?, PrevAllowed?)
     var listener: FileServer.OnServerListener? = null
 
+    var isFileOnlyShareMode by mutableStateOf(false)
+    val selectedSharedFiles = mutableStateListOf<File>()
+
+    fun setSharedFiles(files: List<File>) {
+        selectedSharedFiles.clear()
+        selectedSharedFiles.addAll(files)
+        isFileOnlyShareMode = files.isNotEmpty()
+        fileServer?.setSharedFiles(if (isFileOnlyShareMode) selectedSharedFiles.toList() else null)
+    }
+
+    fun setSharedFilesFromUris(context: Context, uris: List<Uri>) {
+        val cacheDir = File(context.cacheDir, "shared_files").apply { mkdirs() }
+        cacheDir.listFiles()?.forEach { it.delete() }
+        val resolved = mutableListOf<File>()
+        for (uri in uris) {
+            val f = getFileFromUri(context, uri, cacheDir)
+            if (f != null && f.exists()) {
+                resolved.add(f)
+            }
+        }
+        setSharedFiles(resolved)
+    }
+
+    fun clearSharedFiles() {
+        selectedSharedFiles.clear()
+        isFileOnlyShareMode = false
+        fileServer?.setSharedFiles(null)
+    }
+
+    private fun getFileFromUri(context: Context, uri: Uri, targetDir: File): File? {
+        return try {
+            if ("file".equals(uri.scheme, ignoreCase = true)) {
+                uri.path?.let { File(it) }
+            } else {
+                var fileName = "shared_file_${System.currentTimeMillis()}"
+                context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                    val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIndex != -1 && cursor.moveToFirst()) {
+                        val name = cursor.getString(nameIndex)
+                        if (!name.isNullOrEmpty()) fileName = name
+                    }
+                }
+                val destFile = File(targetDir, fileName)
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(destFile).use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                destFile
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     fun init(context: Context) {
+        appContext = context.applicationContext
         val prefs = context.getSharedPreferences("shttps_prefs", Context.MODE_PRIVATE)
         
         // Load Blocked IPs
@@ -63,6 +135,97 @@ object ServerManager {
             archivedDeviceNames.clear()
             obj.keys().forEach { ip ->
                 archivedDeviceNames[ip] = obj.getString(ip)
+            }
+        } catch (e: Exception) {}
+
+        // Load Transfer History
+        loadHistory(context)
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    fun addHistoryItem(context: Context? = null, type: String, fileName: String, filePath: String, fileSize: Long, clientIp: String) {
+        val ctx = context ?: appContext
+        val item = TransferHistoryItem(
+            type = type,
+            fileName = fileName,
+            filePath = filePath,
+            fileSize = fileSize,
+            clientIp = clientIp
+        )
+        transferHistory.add(0, item)
+        saveHistory(ctx)
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    fun clearHistory(context: Context? = null) {
+        val ctx = context ?: appContext
+        transferHistory.clear()
+        saveHistory(ctx)
+    }
+
+    @JvmStatic
+    fun addHistoryFromJava(type: String, fileName: String, filePath: String, fileSize: Long, clientIp: String) {
+        addHistoryItem(appContext, type, fileName, filePath, fileSize, clientIp)
+    }
+
+    @JvmStatic
+    fun getHistoryJson(): org.json.JSONArray {
+        val arr = org.json.JSONArray()
+        transferHistory.forEach { item ->
+            val obj = org.json.JSONObject()
+            obj.put("id", item.id)
+            obj.put("type", item.type)
+            obj.put("fileName", item.fileName)
+            obj.put("filePath", item.filePath)
+            obj.put("fileSize", item.fileSize)
+            obj.put("clientIp", item.clientIp)
+            obj.put("timestamp", item.timestamp)
+            arr.put(obj)
+        }
+        return arr
+    }
+
+    fun saveHistory(context: Context?) {
+        val ctx = context ?: return
+        try {
+            val prefs = ctx.getSharedPreferences("shttps_prefs", Context.MODE_PRIVATE)
+            val arr = org.json.JSONArray()
+            transferHistory.take(500).forEach { item ->
+                val obj = org.json.JSONObject()
+                obj.put("id", item.id)
+                obj.put("type", item.type)
+                obj.put("fileName", item.fileName)
+                obj.put("filePath", item.filePath)
+                obj.put("fileSize", item.fileSize)
+                obj.put("clientIp", item.clientIp)
+                obj.put("timestamp", item.timestamp)
+                arr.put(obj)
+            }
+            prefs.edit().putString("transfer_history", arr.toString()).apply()
+        } catch (e: Exception) {}
+    }
+
+    fun loadHistory(context: Context) {
+        try {
+            val prefs = context.getSharedPreferences("shttps_prefs", Context.MODE_PRIVATE)
+            val jsonStr = prefs.getString("transfer_history", "[]") ?: "[]"
+            val arr = org.json.JSONArray(jsonStr)
+            transferHistory.clear()
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                transferHistory.add(
+                    TransferHistoryItem(
+                        id = obj.optString("id", java.util.UUID.randomUUID().toString()),
+                        type = obj.optString("type", "SENT"),
+                        fileName = obj.optString("fileName", ""),
+                        filePath = obj.optString("filePath", ""),
+                        fileSize = obj.optLong("fileSize", 0L),
+                        clientIp = obj.optString("clientIp", "0.0.0.0"),
+                        timestamp = obj.optLong("timestamp", System.currentTimeMillis())
+                    )
+                )
             }
         } catch (e: Exception) {}
     }
@@ -203,6 +366,9 @@ object ServerManager {
             setMaxConnections(maxConn)
             logs.add("Start: Strict=${strictMode}, Allowed Count=${allowedIps.size}, MaxConn=${if(maxConn==0) "Unlimited" else maxConn}")
             setStrictMode(strictMode, allowedIps.toSet())
+            if (isFileOnlyShareMode) {
+                setSharedFiles(selectedSharedFiles.toList())
+            }
             start()
         }
     }

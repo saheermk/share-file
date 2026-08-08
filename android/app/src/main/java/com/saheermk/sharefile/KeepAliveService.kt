@@ -16,8 +16,6 @@ class KeepAliveService : Service() {
     private var inactivityCheckRunnable: Runnable? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val prefs = getSharedPreferences("shttps_prefs", MODE_PRIVATE)
-        
         // Start server if not running
         if (!ServerManager.isRunning) {
             ServerManager.startServer(this)
@@ -33,7 +31,7 @@ class KeepAliveService : Service() {
         val notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("Share File Server Running")
             .setContentText("Share File is running • ${ServerManager.serverUrl}")
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
             .build()
@@ -60,7 +58,7 @@ class KeepAliveService : Service() {
         inactivityCheckRunnable = object : Runnable {
             override fun run() {
                 val prefs = getSharedPreferences("shttps_prefs", MODE_PRIVATE)
-                val autoShutdown = prefs.getBoolean("auto_shutdown_enabled", false)
+                val autoShutdown = prefs.getBoolean("auto_shutdown_enabled", true)
                 val timeoutMin = prefs.getInt("inactivity_timeout_min", 60)
                 
                 if (autoShutdown && ServerManager.isRunning) {

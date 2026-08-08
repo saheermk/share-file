@@ -61,6 +61,11 @@ public class FileServer {
     private final Map<String, Boolean> clientModifications = new ConcurrentHashMap<>();
     private final Map<String, Boolean> clientPreviews = new ConcurrentHashMap<>();
     private volatile long lastActivityTime = System.currentTimeMillis();
+    private List<File> sharedFiles = null;
+
+    public void setSharedFiles(List<File> files) {
+        this.sharedFiles = files;
+    }
 
     // Strict Mode Settings
     private boolean strictMode = false;
@@ -518,11 +523,9 @@ public class FileServer {
                 relPath = getQueryParam(query, "file");
             if (relPath == null)
                 relPath = "";
-            if (relPath.startsWith("/"))
-                relPath = relPath.substring(1);
 
-            File target = relPath.isEmpty() ? rootDir : new File(rootDir, relPath);
-            if (!isInsideRoot(target)) {
+            File target = resolveFile(relPath);
+            if (!isAllowedFile(target)) {
                 sendError(out, 403, "Forbidden");
                 return;
             }
@@ -553,6 +556,8 @@ public class FileServer {
                 status.put("strictMode", strictMode);
                 status.put("allowModifications", allowModifications);
                 status.put("hasClipboard", Clipboard.sourceFile != null);
+                status.put("isFileOnlyShareMode", sharedFiles != null && !sharedFiles.isEmpty());
+                status.put("sharedFilesCount", sharedFiles != null ? sharedFiles.size() : 0);
                 if (Clipboard.sourceFile != null) {
                     status.put("clipboardName", Clipboard.sourceFile.getName());
                     status.put("isCut", Clipboard.isCut);
@@ -568,13 +573,21 @@ public class FileServer {
                     relPath = "";
                 if (relPath.startsWith("/"))
                     relPath = relPath.substring(1);
-                File dir = relPath.isEmpty() ? rootDir : new File(rootDir, relPath);
-                if (!isInsideRoot(dir) || !dir.isDirectory()) {
+
+                File dir = relPath.isEmpty() ? rootDir : resolveFile(relPath);
+                if (!isAllowedFile(dir) && !relPath.isEmpty()) {
                     sendError(out, 403, "Forbidden");
                     return;
                 }
+
                 JSONArray arr = new JSONArray();
-                File[] kids = dir.listFiles();
+                File[] kids;
+                if (relPath.isEmpty() && sharedFiles != null && !sharedFiles.isEmpty()) {
+                    kids = sharedFiles.toArray(new File[0]);
+                } else {
+                    kids = dir.listFiles();
+                }
+
                 int limit = Integer.parseInt(getQueryParam(query, "limit", "-1"));
                 int offset = Integer.parseInt(getQueryParam(query, "offset", "0"));
                 if (kids != null) {
@@ -591,6 +604,9 @@ public class FileServer {
                     int end = limit > 0 ? Math.min(start + limit, total) : total;
                     for (int i = start; i < end; i++) {
                         File f = kids[i];
+                        if (!isAllowedFile(f))
+                            continue;
+
                         JSONObject obj = new JSONObject();
                         obj.put("name", f.getName());
                         obj.put("isDir", f.isDirectory());
@@ -608,19 +624,24 @@ public class FileServer {
                             }
                         }
 
-                        String fullPath = f.getCanonicalPath();
+                        String canonicalPath = f.getCanonicalPath();
                         String rootPath = rootDir.getCanonicalPath();
-                        String relPathRes = fullPath.length() > rootPath.length()
-                                ? fullPath.substring(rootPath.length())
-                                : "";
-                        if (relPathRes.startsWith("/"))
-                            relPathRes = relPathRes.substring(1);
+                        String relPathRes;
+                        if (canonicalPath.startsWith(rootPath)) {
+                            relPathRes = canonicalPath.length() > rootPath.length()
+                                    ? canonicalPath.substring(rootPath.length())
+                                    : "";
+                            if (relPathRes.startsWith("/"))
+                                relPathRes = relPathRes.substring(1);
+                        } else {
+                            relPathRes = canonicalPath;
+                        }
                         obj.put("path", relPathRes);
 
-                        String dirPath = f.getParentFile().getCanonicalPath();
-                        String relDirPath = dirPath.length() > rootPath.length()
+                        String dirPath = f.getParentFile() != null ? f.getParentFile().getCanonicalPath() : "";
+                        String relDirPath = dirPath.startsWith(rootPath) && dirPath.length() > rootPath.length()
                                 ? dirPath.substring(rootPath.length())
-                                : "";
+                                : dirPath;
                         if (relDirPath.startsWith("/"))
                             relDirPath = relDirPath.substring(1);
                         obj.put("dir", relDirPath);
@@ -634,13 +655,25 @@ public class FileServer {
                 int offset = Integer.parseInt(getQueryParam(query, "offset", "0"));
                 List<File> allMedia = new ArrayList<>();
 
-                // Try MediaStore first (Instant)
-                getGalleryFromMediaStore(allMedia);
-
-                // Fallback to Scan if empty (maybe files not indexed yet or root outside media
-                // volume)
-                if (allMedia.isEmpty()) {
-                    getGalleryFiles(rootDir, allMedia);
+                if (sharedFiles != null && !sharedFiles.isEmpty()) {
+                    for (File f : sharedFiles) {
+                        if (f.isDirectory()) {
+                            getGalleryFiles(f, allMedia);
+                        } else {
+                            String name = f.getName().toLowerCase();
+                            if (name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png")
+                                    || name.endsWith(".gif") || name.endsWith(".webp") || name.endsWith(".mp4")
+                                    || name.endsWith(".webm") || name.endsWith(".mkv") || name.endsWith(".avi")
+                                    || name.endsWith(".mov")) {
+                                allMedia.add(f);
+                            }
+                        }
+                    }
+                } else {
+                    getGalleryFromMediaStore(allMedia);
+                    if (allMedia.isEmpty()) {
+                        getGalleryFiles(rootDir, allMedia);
+                    }
                 }
 
                 // Sort by lastModified desc
@@ -692,12 +725,47 @@ public class FileServer {
                 }
                 sendJson(out, arr);
             } else if (path.equals("/api/apps")) {
+                String type = getQueryParam(query, "type", "user");
+                String sort = getQueryParam(query, "sort", "date_desc");
+                List<AppItem> appsList = getInstalledApps();
+
+                if ("user".equalsIgnoreCase(type)) {
+                    List<AppItem> userApps = new ArrayList<>();
+                    for (AppItem a : appsList) {
+                        if (!a.isSystem)
+                            userApps.add(a);
+                    }
+                    appsList = userApps;
+                } else if ("system".equalsIgnoreCase(type)) {
+                    List<AppItem> sysApps = new ArrayList<>();
+                    for (AppItem a : appsList) {
+                        if (a.isSystem)
+                            sysApps.add(a);
+                    }
+                    appsList = sysApps;
+                }
+
+                if ("name_asc".equals(sort))
+                    Collections.sort(appsList, (a, b) -> a.name.compareToIgnoreCase(b.name));
+                else if ("name_desc".equals(sort))
+                    Collections.sort(appsList, (a, b) -> b.name.compareToIgnoreCase(a.name));
+                else if ("size_asc".equals(sort))
+                    Collections.sort(appsList, (a, b) -> Long.compare(a.size, b.size));
+                else if ("size_desc".equals(sort))
+                    Collections.sort(appsList, (a, b) -> Long.compare(b.size, a.size));
+                else if ("date_asc".equals(sort))
+                    Collections.sort(appsList, (a, b) -> Long.compare(a.lastModified, b.lastModified));
+                else
+                    Collections.sort(appsList, (a, b) -> Long.compare(b.lastModified, a.lastModified));
+
                 JSONArray arr = new JSONArray();
-                for (AppItem app : getInstalledApps()) {
+                for (AppItem app : appsList) {
                     JSONObject obj = new JSONObject();
                     obj.put("name", app.name);
                     obj.put("packageName", app.packageName);
                     obj.put("size", app.size);
+                    obj.put("isSystem", app.isSystem);
+                    obj.put("lastModified", app.lastModified);
                     arr.put(obj);
                 }
                 sendJson(out, arr);
@@ -985,8 +1053,19 @@ public class FileServer {
         try (ZipOutputStream zos = new ZipOutputStream(out)) {
             for (String p : filePaths) {
                 File f = new File(rootDir, p.startsWith("/") ? p.substring(1) : p);
-                if (isInsideRoot(f)) {
-                    zipRecursive(f, f.getName(), zos);
+                String zipName = f.getName();
+                if (!f.exists()) {
+                    try {
+                        PackageManager pm = context.getPackageManager();
+                        ApplicationInfo app = pm.getApplicationInfo(p, 0);
+                        if (app != null && app.sourceDir != null) {
+                            f = new File(app.sourceDir);
+                            zipName = app.loadLabel(pm).toString().replaceAll("[^a-zA-Z0-9._-]", "_") + ".apk";
+                        }
+                    } catch (Exception ignored) {}
+                }
+                if (f.exists() && (isInsideRoot(f) || f.getAbsolutePath().startsWith("/data/app/"))) {
+                    zipRecursive(f, zipName, zos);
                 }
             }
         }
@@ -1290,6 +1369,56 @@ public class FileServer {
         return f;
     }
 
+    private File resolveFile(String relPath) {
+        if (relPath == null)
+            relPath = "";
+        if (sharedFiles != null && !sharedFiles.isEmpty()) {
+            for (File sf : sharedFiles) {
+                if (sf.getAbsolutePath().equals(relPath) || sf.getName().equals(relPath)) {
+                    return sf;
+                }
+                try {
+                    if (sf.getCanonicalPath().equals(new File(relPath).getCanonicalPath())) {
+                        return sf;
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            File directFile = new File(relPath);
+            if (directFile.exists())
+                return directFile;
+        }
+        String cleanPath = relPath.startsWith("/") ? relPath.substring(1) : relPath;
+        File f = cleanPath.isEmpty() ? rootDir : new File(rootDir, cleanPath);
+        if (!f.exists()) {
+            File directFile = new File(relPath);
+            if (directFile.exists())
+                return directFile;
+        }
+        return f;
+    }
+
+    private boolean isAllowedFile(File f) {
+        if (f == null)
+            return false;
+        if (sharedFiles != null && !sharedFiles.isEmpty()) {
+            try {
+                String targetPath = f.getCanonicalPath();
+                for (File sf : sharedFiles) {
+                    String sPath = sf.getCanonicalPath();
+                    if (targetPath.equals(sPath)
+                            || (sf.isDirectory() && (targetPath.startsWith(sPath + File.separator) || targetPath.equals(sPath)))) {
+                        return true;
+                    }
+                }
+                return false;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+        return isInsideRoot(f);
+    }
+
     private boolean isInsideRoot(File file) {
         try {
             String cp = file.getCanonicalPath();
@@ -1332,6 +1461,11 @@ public class FileServer {
 
     private void streamFile(OutputStream out, File f, boolean forceDownload, Map<String, String> headers)
             throws IOException {
+        streamFile(out, f, forceDownload, headers, null);
+    }
+
+    private void streamFile(OutputStream out, File f, boolean forceDownload, Map<String, String> headers, String customFilename)
+            throws IOException {
         long fileSize = f.length();
         String rangeHeader = headers.get("range");
         long start = 0;
@@ -1364,6 +1498,7 @@ public class FileServer {
 
         String mime = getMimeType(f.getName());
 
+        String filenameToUse = (customFilename != null && !customFilename.isEmpty()) ? customFilename : f.getName();
         String disposition = (forceDownload || !allowPreviews) ? "attachment" : "inline";
         StringBuilder sb = new StringBuilder();
         sb.append(isPartial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n")
@@ -1376,7 +1511,7 @@ public class FileServer {
                     .append("\r\n");
         }
 
-        sb.append("Content-Disposition: ").append(disposition).append("; filename=\"").append(f.getName())
+        sb.append("Content-Disposition: ").append(disposition).append("; filename=\"").append(filenameToUse)
                 .append("\"\r\n")
                 .append("Connection: close\r\n\r\n");
 
@@ -1541,21 +1676,29 @@ public class FileServer {
         public String packageName;
         public long size;
         public String apkPath;
+        public boolean isSystem;
+        public long lastModified;
     }
 
     private List<AppItem> getInstalledApps() {
         List<AppItem> list = new ArrayList<>();
         PackageManager pm = context.getPackageManager();
         List<ApplicationInfo> apps = pm.getInstalledApplications(0);
+        String ownPkg = context.getPackageName();
         for (ApplicationInfo app : apps) {
+            if (app.packageName.equals(ownPkg))
+                continue;
+            boolean isSystem = (app.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
             AppItem item = new AppItem();
             item.name = app.loadLabel(pm).toString();
             item.packageName = app.packageName;
             item.apkPath = app.sourceDir;
-            item.size = new File(app.sourceDir).length();
+            File apkFile = new File(app.sourceDir);
+            item.size = apkFile.length();
+            item.lastModified = apkFile.lastModified();
+            item.isSystem = isSystem;
             list.add(item);
         }
-        Collections.sort(list, (a, b) -> a.name.compareToIgnoreCase(b.name));
         return list;
     }
 
@@ -1570,7 +1713,10 @@ public class FileServer {
             ApplicationInfo app = pm.getApplicationInfo(pkg, 0);
             File apkFile = new File(app.sourceDir);
             if (apkFile.exists()) {
-                streamFile(out, apkFile, true, headers);
+                String appName = app.loadLabel(pm).toString().replaceAll("[^a-zA-Z0-9._-]", "_");
+                if (!appName.toLowerCase().endsWith(".apk"))
+                    appName += ".apk";
+                streamFile(out, apkFile, true, headers, appName);
             } else {
                 sendError(out, 404, "APK not found");
             }

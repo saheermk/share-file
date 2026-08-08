@@ -8,6 +8,7 @@ import android.os.Environment
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -56,7 +57,71 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleIncomingShareIntent(intent)
         setContent { ShttsApp() }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingShareIntent(intent)
+    }
+
+    private fun handleIncomingShareIntent(intent: Intent?) {
+        if (intent == null) return
+        val action = intent.action
+
+        val fileUris = mutableListOf<Uri>()
+        if (Intent.ACTION_SEND == action) {
+            val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+            }
+            if (uri != null) {
+                fileUris.add(uri)
+            } else {
+                intent.clipData?.let { clipData ->
+                    for (i in 0 until clipData.itemCount) {
+                        clipData.getItemAt(i).uri?.let { fileUris.add(it) }
+                    }
+                }
+            }
+        } else if (Intent.ACTION_SEND_MULTIPLE == action) {
+            val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+            }
+            if (uris != null) {
+                fileUris.addAll(uris)
+            } else {
+                intent.clipData?.let { clipData ->
+                    for (i in 0 until clipData.itemCount) {
+                        clipData.getItemAt(i).uri?.let { fileUris.add(it) }
+                    }
+                }
+            }
+        }
+
+        if (fileUris.isNotEmpty()) {
+            val files = fileUris.mapNotNull { resolveUriToFile(this, it) }
+            if (files.isNotEmpty()) {
+                ServerManager.setSharedFiles(files)
+                if (!ServerManager.isRunning) {
+                    ServerManager.startServer(this)
+                    val serviceIntent = Intent(this, KeepAliveService::class.java)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        startForegroundService(serviceIntent)
+                    } else {
+                        startService(serviceIntent)
+                    }
+                }
+                Toast.makeText(this, "Sharing ${files.size} selected file(s)", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     @OptIn(ExperimentalMaterial3Api::class)
@@ -65,6 +130,40 @@ class MainActivity : ComponentActivity() {
         val context = LocalContext.current
         val prefs = remember { getSharedPreferences("shttps_prefs", MODE_PRIVATE) }
         val clipboard = LocalClipboardManager.current
+        
+        // Keep Screen On Disposable Effect
+        DisposableEffect(ServerManager.isRunning) {
+            if (ServerManager.isRunning) {
+                window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+            onDispose {
+                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+
+        // File Picker for Selected Files Mode
+        val filePickerLauncher = rememberLauncherForActivityResult(
+            contract = androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()
+        ) { uris ->
+            if (uris.isNotEmpty()) {
+                val files = uris.mapNotNull { resolveUriToFile(context, it) }
+                if (files.isNotEmpty()) {
+                    ServerManager.setSharedFiles(files)
+                    if (!ServerManager.isRunning) {
+                        ServerManager.startServer(context)
+                        val serviceIntent = Intent(context, KeepAliveService::class.java)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            context.startForegroundService(serviceIntent)
+                        } else {
+                            context.startService(serviceIntent)
+                        }
+                    }
+                    Toast.makeText(context, "Sharing ${files.size} selected file(s)", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
         
         // Theme State
         val systemDark = isSystemInDarkTheme()
@@ -106,7 +205,7 @@ class MainActivity : ComponentActivity() {
 
         // Automation States
         var autoStartBoot by remember { mutableStateOf(prefs.getBoolean("auto_start_boot", false)) }
-        var autoShutdownEnabled by remember { mutableStateOf(prefs.getBoolean("auto_shutdown_enabled", false)) }
+        var autoShutdownEnabled by remember { mutableStateOf(prefs.getBoolean("auto_shutdown_enabled", true)) }
         var inactivityTimeout by remember { mutableStateOf(prefs.getInt("inactivity_timeout_min", 60).toString()) }
         var showUrlActions by remember { mutableStateOf(false) }
         var selectedClientForDetails by remember { mutableStateOf<ClientInfo?>(null) }
@@ -189,84 +288,32 @@ class MainActivity : ComponentActivity() {
 
         MaterialTheme {
             Surface(modifier = Modifier.fillMaxSize(), color = BgColor) {
-                Column(modifier = Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Column(modifier = Modifier.fillMaxSize().padding(bottom = 76.dp)) {
 
-                    // ─── Header ──────────────────────────────────────────────────────────
-                    Box(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 24.dp)
-                    ) {
-                        Column(modifier = Modifier.align(Alignment.CenterStart)) {
-                            Text(
-                                "Share File",
-                                fontSize = 28.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Blue
-                            )
-                            Text(
-                                "Secure Local Hosting",
-                                fontSize = 11.sp,
-                                color = TextColor.copy(alpha = 0.6f),
-                                letterSpacing = 1.sp
-                            )
-                        }
-                        
-                        Row(
-                            modifier = Modifier.align(Alignment.CenterEnd),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        // ─── Header ──────────────────────────────────────────────────────────
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 20.dp)
                         ) {
-                            // Clients Button (New)
-                            val clientCount = ServerManager.connectedClients.size
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .neumorphicShadow(CircleShape, if(isDark) Color(0xFF2E3238) else Color.White, if(isDark) Color(0xFF0F1113) else Color(0xFFA3B1C6).copy(alpha = 0.6f), isDark)
-                                    .background(BgColor, CircleShape)
-                                    .clickable { currentPage = if (currentPage == "home") "clients" else "home" },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                BadgedBox(
-                                    badge = {
-                                        if (clientCount > 0) {
-                                            Badge(containerColor = Blue, contentColor = Color.White) {
-                                                Text(clientCount.toString(), fontSize = 10.sp)
-                                            }
-                                        }
-                                    }
-                                ) {
-                                    Icon(
-                                        if (currentPage == "home") Icons.Default.Groups else Icons.Default.Home,
-                                        contentDescription = "Clients",
-                                        tint = if (currentPage == "clients") Blue else TextColor,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
+                            Column(modifier = Modifier.align(Alignment.CenterStart)) {
+                                Text(
+                                    "Share File",
+                                    fontSize = 28.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Blue
+                                )
+                                Text(
+                                    "Secure Local Hosting",
+                                    fontSize = 11.sp,
+                                    color = TextColor.copy(alpha = 0.6f),
+                                    letterSpacing = 1.sp
+                                )
                             }
-
-                            // Scan Button
+                            
+                            // Top Right: Theme Toggle Only
                             Box(
                                 modifier = Modifier
-                                    .size(44.dp)
-                                    .neumorphicShadow(CircleShape, if(isDark) Color(0xFF2E3238) else Color.White, if(isDark) Color(0xFF0F1113) else Color(0xFFA3B1C6).copy(alpha = 0.6f), isDark)
-                                    .background(BgColor, CircleShape)
-                                    .clickable { 
-                                        scanLauncher.launch(ScanOptions().apply {
-                                            setDesiredBarcodeFormats(ScanOptions.ALL_CODE_TYPES)
-                                            setPrompt("Scan a client's IP to grant access")
-                                            setBeepEnabled(true)
-                                            setOrientationLocked(true) // Force the orientation defined in Manifest
-                                            setCaptureActivity(CustomCaptureActivity::class.java)
-                                            setBarcodeImageEnabled(true)
-                                        })
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Default.QrCodeScanner, null, tint = Blue, modifier = Modifier.size(20.dp))
-                            }
-
-                            // Theme Toggle
-                            Box(
-                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
                                     .size(44.dp)
                                     .neumorphicShadow(CircleShape, if(isDark) Color(0xFF2E3238) else Color.White, if(isDark) Color(0xFF0F1113) else Color(0xFFA3B1C6).copy(alpha = 0.6f), isDark)
                                     .background(BgColor, CircleShape)
@@ -284,7 +331,6 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                         }
-                    }
 
                     if (currentPage == "home") {
                         LazyColumn(
@@ -311,47 +357,98 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        // ─── Root Folder ──────────────────────────────────────────────────
+                        // ─── Root Folder / Selected Files Card ──────────────────────────────
                         item {
                             NeumorphicCard(isDark = isDark) {
-                                Text("SHARED DIRECTORY", fontSize = 10.sp, fontWeight = FontWeight.Black, color = TextColor.copy(alpha = 0.5f))
-                                Spacer(Modifier.height(16.dp))
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Default.Folder, contentDescription = null, tint = Color(0xFFFFA000), modifier = Modifier.size(32.dp))
-                                    Spacer(Modifier.width(16.dp))
-                                    Text(
-                                        text = selectedRoot.absolutePath,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = TextColor,
-                                        maxLines = 2
-                                    )
-                                }
-                                Spacer(Modifier.height(20.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                                    NeumorphicButton(
-                                        onClick = { showFolderPicker = true },
-                                        modifier = Modifier.weight(1f),
-                                        accentColor = Blue,
-                                        isDark = isDark
-                                    ) {
-                                        Icon(Icons.Default.Search, null, Modifier.size(18.dp))
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Browse", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                if (ServerManager.isFileOnlyShareMode) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.InsertDriveFile, contentDescription = null, tint = Blue, modifier = Modifier.size(32.dp))
+                                        Spacer(Modifier.width(16.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("SELECTED FILES MODE", fontSize = 10.sp, fontWeight = FontWeight.Black, color = Blue)
+                                            Text(
+                                                "${ServerManager.selectedSharedFiles.size} file(s) selected for sharing",
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = TextColor
+                                            )
+                                        }
                                     }
-                                    NeumorphicButton(
-                                        onClick = {
-                                            selectedRoot = Environment.getExternalStorageDirectory()
-                                            prefs.edit().putString("root_path", selectedRoot.absolutePath).apply()
-                                            logs.add("Switched to Internal Storage")
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                        accentColor = TextColor,
-                                        isDark = isDark
-                                    ) {
-                                        Icon(Icons.Default.Smartphone, null, Modifier.size(18.dp))
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Internal", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    Spacer(Modifier.height(16.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        NeumorphicButton(
+                                            onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
+                                            modifier = Modifier.weight(1f),
+                                            accentColor = Blue,
+                                            isDark = isDark
+                                        ) {
+                                            Icon(Icons.Default.Add, null, Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Add Files", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        NeumorphicButton(
+                                            onClick = { ServerManager.clearSharedFiles() },
+                                            modifier = Modifier.weight(1f),
+                                            accentColor = Red,
+                                            isDark = isDark
+                                        ) {
+                                            Icon(Icons.Default.Folder, null, Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Full Storage", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                } else {
+                                    Text("SHARED DIRECTORY", fontSize = 10.sp, fontWeight = FontWeight.Black, color = TextColor.copy(alpha = 0.5f))
+                                    Spacer(Modifier.height(16.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.Folder, contentDescription = null, tint = Color(0xFFFFA000), modifier = Modifier.size(32.dp))
+                                        Spacer(Modifier.width(16.dp))
+                                        Text(
+                                            text = selectedRoot.absolutePath,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = TextColor,
+                                            maxLines = 2
+                                        )
+                                    }
+                                    Spacer(Modifier.height(20.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        NeumorphicButton(
+                                            onClick = { showFolderPicker = true },
+                                            modifier = Modifier.weight(1f),
+                                            accentColor = Blue,
+                                            isDark = isDark
+                                        ) {
+                                            Icon(Icons.Default.Search, null, Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Browse", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        NeumorphicButton(
+                                            onClick = {
+                                                filePickerLauncher.launch(arrayOf("*/*"))
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                            accentColor = Green,
+                                            isDark = isDark
+                                        ) {
+                                            Icon(Icons.Default.InsertDriveFile, null, Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Files Only", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        NeumorphicButton(
+                                            onClick = {
+                                                selectedRoot = Environment.getExternalStorageDirectory()
+                                                prefs.edit().putString("root_path", selectedRoot.absolutePath).apply()
+                                                logs.add("Switched to Internal Storage")
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                            accentColor = TextColor,
+                                            isDark = isDark
+                                        ) {
+                                            Icon(Icons.Default.Smartphone, null, Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Internal", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
                                     }
                                 }
                             }
@@ -745,36 +842,83 @@ class MainActivity : ComponentActivity() {
                         }
 
 
-                        item { Spacer(Modifier.height(20.dp)) }
-                    }
-
-                    // ─── Footer ──────────────────────────────────────────────────────────
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            "Developed by saheermk",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = TextColor.copy(alpha = 0.7f),
-                            modifier = Modifier.clickable {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://saheermk.pages.dev")))
+                        // ─── Transfer History Card ──────────────────────────────────────
+                        item {
+                            NeumorphicCard(isDark = isDark, modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { currentPage = "history" }
+                                        .padding(16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .background(Blue.copy(alpha = 0.1f), CircleShape),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Default.History, contentDescription = null, tint = Blue, modifier = Modifier.size(20.dp))
+                                        }
+                                        Spacer(Modifier.width(12.dp))
+                                        Column {
+                                            Text("Transfer History", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextColor)
+                                            Text(
+                                                "${ServerManager.transferHistory.size} items recorded",
+                                                fontSize = 11.sp,
+                                                color = TextColor.copy(alpha = 0.6f)
+                                            )
+                                        }
+                                    }
+                                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = TextColor.copy(alpha = 0.5f))
+                                }
                             }
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "Open Source on GitHub",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Blue,
-                            modifier = Modifier.clickable {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/saheermk/share-file")))
-                            }
-                        )
-                        Spacer(Modifier.height(8.dp))
                         }
-                    } else if (currentPage == "clients") {
+                        // ─── Footer ──────────────────────────────────────────────────────────
+                        item {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clickable { currentPage = "help" }
+                                        .padding(bottom = 8.dp)
+                                ) {
+                                    Icon(Icons.Default.MenuBook, contentDescription = null, tint = Blue, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Help & User Guide", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Blue)
+                                }
+                                Text(
+                                    "Developed by saheermk",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextColor.copy(alpha = 0.7f),
+                                    modifier = Modifier.clickable {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://saheermk.pages.dev")))
+                                    }
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    "Open Source on GitHub",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Blue,
+                                    modifier = Modifier.clickable {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/saheermk/share-file")))
+                                    }
+                                )
+                            }
+                        }
+
+                        item { Spacer(Modifier.height(100.dp)) }
+                    }
+                } else if (currentPage == "clients") {
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -945,6 +1089,10 @@ class MainActivity : ComponentActivity() {
                             }
                             Spacer(Modifier.height(16.dp))
                         }
+                    } else if (currentPage == "help") {
+                        HelpGuideScreen(isDark = isDark, onBack = { currentPage = "home" })
+                    } else if (currentPage == "history") {
+                        TransferHistoryScreen(isDark = isDark, onBack = { currentPage = "home" })
                     }
 
                 // Dialogs
@@ -1024,8 +1172,6 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-            }
-        }
 
         if (selectedClientForDetails != null) {
             val client = selectedClientForDetails!!
@@ -1112,36 +1258,214 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 Text("CLOSE", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
-                         }
+                        }
                     }
                 }
             }
         }
-        if (showUpdateDialog && updateInfo != null) {
-            AlertDialog(
-                onDismissRequest = { showUpdateDialog = false },
-                title = { Text("Update Available", color = TextColor, fontWeight = FontWeight.Bold) },
-                text = { Text("A new version (${updateInfo!!.latestVersion}) is available. Would you like to update now?", color = TextColor) },
-                confirmButton = {
-                    TextButton(onClick = {
-                        showUpdateDialog = false
-                        UpdateManager.downloadAndInstallUpdate(context, updateInfo!!.downloadUrl, updateInfo!!.latestVersion)
-                        Toast.makeText(context, "Downloading update...", Toast.LENGTH_SHORT).show()
-                    }) {
-                        Text("Update Now", color = Blue, fontWeight = FontWeight.Bold)
+    }
+
+                // ─── Floating Bottom Navigation Bar ─────────────────────────────────
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 20.dp)
+                        .neumorphicShadow(
+                            shape = RoundedCornerShape(32.dp),
+                            lightShadowColor = if (isDark) Color(0xFF2E3238) else Color.White,
+                            darkShadowColor = if (isDark) Color(0xFF0F1113) else Color(0xFFA3B1C6).copy(alpha = 0.6f),
+                            isDark = isDark
+                        )
+                        .background(
+                            color = if (isDark) Color(0xFF1A1C20) else Color(0xFFE0E5EC),
+                            shape = RoundedCornerShape(32.dp)
+                        )
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val clientCount = ServerManager.connectedClients.size
+
+                        // 1. Home
+                        val isHomeSelected = currentPage == "home"
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { currentPage = "home" },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isHomeSelected) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(CircleShape)
+                                        .background(Blue.copy(alpha = 0.15f))
+                                )
+                            }
+                            Icon(
+                                Icons.Default.Home,
+                                contentDescription = "Home",
+                                tint = if (isHomeSelected) Blue else TextColor.copy(alpha = 0.6f),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+
+                        // 2. Clients
+                        val isClientsSelected = currentPage == "clients"
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { currentPage = "clients" },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isClientsSelected) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(CircleShape)
+                                        .background(Blue.copy(alpha = 0.15f))
+                                )
+                            }
+                            BadgedBox(
+                                badge = {
+                                    if (clientCount > 0) {
+                                        Badge(
+                                            containerColor = if (isDark) Color(0xFF8AB4F8) else Color(0xFF1A73E8),
+                                            contentColor = if (isDark) Color(0xFF101418) else Color.White
+                                        ) {
+                                            Text(
+                                                text = clientCount.toString(),
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    Icons.Default.Groups,
+                                    contentDescription = "Clients",
+                                    tint = if (isClientsSelected) Blue else TextColor.copy(alpha = 0.6f),
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+
+                        // 3. Scan QR
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .clickable { 
+                                    scanLauncher.launch(ScanOptions().apply {
+                                        setDesiredBarcodeFormats(ScanOptions.ALL_CODE_TYPES)
+                                        setPrompt("Scan a client's IP to grant access")
+                                        setBeepEnabled(true)
+                                        setOrientationLocked(true)
+                                        setCaptureActivity(CustomCaptureActivity::class.java)
+                                        setBarcodeImageEnabled(true)
+                                    })
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.QrCodeScanner,
+                                contentDescription = "Scan",
+                                tint = Blue,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+
+                        // 4. History
+                        val isHistorySelected = currentPage == "history"
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { currentPage = "history" },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isHistorySelected) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(CircleShape)
+                                        .background(Blue.copy(alpha = 0.15f))
+                                )
+                            }
+                            Icon(
+                                Icons.Default.History,
+                                contentDescription = "History",
+                                tint = if (isHistorySelected) Blue else TextColor.copy(alpha = 0.6f),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+
+                        // 5. Help Guide
+                        val isHelpSelected = currentPage == "help"
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { currentPage = "help" },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isHelpSelected) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(CircleShape)
+                                        .background(Blue.copy(alpha = 0.15f))
+                                )
+                            }
+                            Icon(
+                                Icons.Default.HelpOutline,
+                                contentDescription = "Help Guide",
+                                tint = if (isHelpSelected) Blue else TextColor.copy(alpha = 0.6f),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showUpdateDialog = false }) {
-                        Text("Later", color = TextColor.copy(alpha = 0.7f))
-                    }
-                },
-                containerColor = if (isDark) Color(0xFF1E2126) else BgColor,
-                shape = RoundedCornerShape(16.dp)
-            )
+                }
+            }
+            if (showUpdateDialog && updateInfo != null) {
+                AlertDialog(
+                    onDismissRequest = { showUpdateDialog = false },
+                    title = { Text("Update Available", color = TextColor, fontWeight = FontWeight.Bold) },
+                    text = { Text("A new version (${updateInfo!!.latestVersion}) is available. Would you like to update now?", color = TextColor) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            showUpdateDialog = false
+                            UpdateManager.downloadAndInstallUpdate(context, updateInfo!!.downloadUrl, updateInfo!!.latestVersion)
+                            Toast.makeText(context, "Downloading update...", Toast.LENGTH_SHORT).show()
+                        }) {
+                            Text("Update Now", color = Blue, fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showUpdateDialog = false }) {
+                            Text("Later", color = TextColor.copy(alpha = 0.7f))
+                        }
+                    },
+                    containerColor = if (isDark) Color(0xFF1E2126) else BgColor,
+                    shape = RoundedCornerShape(16.dp)
+                )
+            }
         }
     }
-    }
+}
 
     private fun checkAllFilesAccess(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -1163,7 +1487,6 @@ class MainActivity : ComponentActivity() {
             ), 100)
         }
     }
-}
 
 // ─── Skeuomorphic (Neumorphic) UI Components ───────────────────────────────
 
@@ -1294,4 +1617,403 @@ fun generateQrBitmap(content: String): android.graphics.Bitmap? {
         }
         return bitmap
     } catch (e: Exception) { return null }
+}
+
+fun resolveUriToFile(context: android.content.Context, uri: android.net.Uri): java.io.File? {
+    return try {
+        if (uri.scheme == "file" && uri.path != null) {
+            java.io.File(uri.path!!)
+        } else {
+            var fileName = "shared_file_${System.currentTimeMillis()}"
+            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                val nameIndex = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (nameIndex != -1 && cursor.moveToFirst()) {
+                    val name = cursor.getString(nameIndex)
+                    if (!name.isNullOrEmpty()) {
+                        fileName = name
+                    }
+                }
+            }
+            val dir = java.io.File(context.cacheDir, "shared_files")
+            if (!dir.exists()) {
+                dir.mkdirs()
+            }
+            val file = java.io.File(dir, fileName)
+            context.contentResolver.openInputStream(uri)?.use { inputStream ->
+                java.io.FileOutputStream(file).use { outputStream ->
+                    inputStream.copyTo(outputStream)
+                }
+            }
+            file
+        }
+    } catch (e: Exception) {
+        null
+    }
+}
+
+@Composable
+fun HelpGuideScreen(isDark: Boolean, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val TextColor = if (isDark) Color(0xFFE1E2E5) else Color(0xFF44475A)
+    val Blue = if (isDark) Color(0xFF8AB4F8) else Color(0xFF1A73E8)
+    val Green = if (isDark) Color(0xFF81C995) else Color(0xFF34A853)
+
+    val guideContent = remember {
+        try {
+            context.assets.open("USER_GUIDE.md").bufferedReader().use { it.readText() }
+        } catch (e: Exception) {
+            "Help Guide could not be loaded."
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 20.dp, vertical = 12.dp)
+    ) {
+        // Top Navigation Bar
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .background(Blue.copy(alpha = 0.1f), CircleShape)
+                        .clickable { onBack() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Blue, modifier = Modifier.size(18.dp))
+                }
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    "HELP & USER GUIDE",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Black,
+                    color = TextColor,
+                    letterSpacing = 1.sp
+                )
+            }
+            Text(
+                "Back to Home",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = Blue,
+                modifier = Modifier.clickable { onBack() }
+            )
+        }
+
+        // Scrollable Guide Layout
+        val lines = remember(guideContent) { guideContent.lines() }
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().weight(1f),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(lines) { line ->
+                val trimmed = line.trim()
+                when {
+                    trimmed.startsWith("# ") -> {
+                        Text(
+                            text = trimmed.removePrefix("# ").trim(),
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Blue,
+                            modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
+                        )
+                    }
+                    trimmed.startsWith("## ") -> {
+                        Text(
+                            text = trimmed.removePrefix("## ").trim(),
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextColor,
+                            modifier = Modifier.padding(top = 14.dp, bottom = 4.dp)
+                        )
+                    }
+                    trimmed.startsWith("### ") -> {
+                        Text(
+                            text = trimmed.removePrefix("### ").trim(),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Blue,
+                            modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
+                        )
+                    }
+                    trimmed.startsWith("#### ") -> {
+                        Text(
+                            text = trimmed.removePrefix("#### ").trim(),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Green,
+                            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                        )
+                    }
+                    trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
+                        Row(modifier = Modifier.padding(start = 8.dp, top = 2.dp, bottom = 2.dp, end = 0.dp)) {
+                            Text("• ", fontWeight = FontWeight.Bold, color = Blue, fontSize = 13.sp)
+                            Text(
+                                text = trimmed.substring(2).trim(),
+                                fontSize = 13.sp,
+                                color = TextColor.copy(alpha = 0.9f),
+                                lineHeight = 18.sp
+                            )
+                        }
+                    }
+                    trimmed.startsWith("---") -> {
+                        Divider(
+                            color = TextColor.copy(alpha = 0.15f),
+                            thickness = 1.dp,
+                            modifier = Modifier.padding(vertical = 6.dp)
+                        )
+                    }
+                    trimmed.isNotBlank() -> {
+                        Text(
+                            text = trimmed,
+                            fontSize = 13.sp,
+                            color = TextColor.copy(alpha = 0.85f),
+                            lineHeight = 19.sp,
+                            modifier = Modifier.padding(vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+fun formatFileSize(bytes: Long): String {
+    if (bytes <= 0) return "0 B"
+    val units = arrayOf("B", "KB", "MB", "GB", "TB")
+    val digitGroups = (Math.log10(bytes.toDouble()) / Math.log10(1024.0)).toInt()
+    val value = bytes / Math.pow(1024.0, digitGroups.toDouble())
+    return String.format(java.util.Locale.US, "%.1f %s", value, units[digitGroups.coerceAtMost(units.size - 1)])
+}
+
+@Composable
+fun TransferHistoryScreen(isDark: Boolean, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val TextColor = if (isDark) Color(0xFFE1E2E5) else Color(0xFF44475A)
+    val Blue = if (isDark) Color(0xFF8AB4F8) else Color(0xFF1A73E8)
+    val Green = if (isDark) Color(0xFF81C995) else Color(0xFF34A853)
+    val Red = if (isDark) Color(0xFFF28B82) else Color(0xFFEA4335)
+    val CardBg = if (isDark) Color(0xFF1E2125) else Color(0xFFE6ECF5)
+
+    var selectedFilter by remember { mutableStateOf("ALL") }
+
+    val items = remember(ServerManager.transferHistory.size, selectedFilter) {
+        when (selectedFilter) {
+            "SENT" -> ServerManager.transferHistory.filter { it.type == "SENT" }
+            "RECEIVED" -> ServerManager.transferHistory.filter { it.type == "RECEIVED" }
+            else -> ServerManager.transferHistory.toList()
+        }
+    }
+
+    val totalSent = remember(ServerManager.transferHistory.size) { ServerManager.transferHistory.count { it.type == "SENT" } }
+    val totalReceived = remember(ServerManager.transferHistory.size) { ServerManager.transferHistory.count { it.type == "RECEIVED" } }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 20.dp, vertical = 12.dp)
+    ) {
+        // Top Header
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .background(Blue.copy(alpha = 0.1f), CircleShape)
+                        .clickable { onBack() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Blue, modifier = Modifier.size(18.dp))
+                }
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    "TRANSFER HISTORY",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Black,
+                    color = TextColor,
+                    letterSpacing = 1.sp
+                )
+            }
+            if (ServerManager.transferHistory.isNotEmpty()) {
+                Text(
+                    "Clear All",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Red,
+                    modifier = Modifier.clickable { ServerManager.clearHistory(context) }
+                )
+            }
+        }
+
+        // Summary Cards
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            NeumorphicCard(bgColor = CardBg, isDark = isDark, modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Upload, contentDescription = null, tint = Blue, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Sent", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextColor.copy(alpha = 0.7f))
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(totalSent.toString(), fontSize = 20.sp, fontWeight = FontWeight.Black, color = Blue)
+                }
+            }
+
+            NeumorphicCard(bgColor = CardBg, isDark = isDark, modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Download, contentDescription = null, tint = Green, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Received", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextColor.copy(alpha = 0.7f))
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(totalReceived.toString(), fontSize = 20.sp, fontWeight = FontWeight.Black, color = Green)
+                }
+            }
+        }
+
+        // Filter Tabs
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf("ALL", "SENT", "RECEIVED").forEach { filter ->
+                val isSelected = selectedFilter == filter
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(36.dp)
+                        .background(
+                            if (isSelected) Blue else Blue.copy(alpha = 0.1f),
+                            RoundedCornerShape(10.dp)
+                        )
+                        .clickable { selectedFilter = filter },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        filter,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isSelected) Color.White else TextColor
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        // History List
+        if (items.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize().weight(1f), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Default.History, contentDescription = null, tint = TextColor.copy(alpha = 0.3f), modifier = Modifier.size(48.dp))
+                    Spacer(Modifier.height(8.dp))
+                    Text("No transfers recorded yet", fontSize = 13.sp, color = TextColor.copy(alpha = 0.5f))
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(items) { item ->
+                    val isSent = item.type == "SENT"
+                    val badgeColor = if (isSent) Blue else Green
+                    val formattedDate = remember(item.timestamp) {
+                        java.text.SimpleDateFormat("MMM dd, HH:mm", java.util.Locale.getDefault()).format(java.util.Date(item.timestamp))
+                    }
+
+                    NeumorphicCard(bgColor = CardBg, isDark = isDark, modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .background(badgeColor.copy(alpha = 0.15f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    if (isSent) Icons.Default.Upload else Icons.Default.Download,
+                                    contentDescription = null,
+                                    tint = badgeColor,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    item.fileName,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = TextColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier
+                                            .background(badgeColor, RoundedCornerShape(4.dp))
+                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                    ) {
+                                        Text(
+                                            item.type,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Black,
+                                            color = Color.White
+                                        )
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        "${if (item.clientIp.isNotEmpty()) "${item.clientIp} • " else ""}${formatFileSize(item.fileSize)} • $formattedDate",
+                                        fontSize = 10.sp,
+                                        color = TextColor.copy(alpha = 0.6f)
+                                    )
+                                }
+                            }
+                            if (item.filePath.isNotEmpty()) {
+                                val file = File(item.filePath)
+                                if (file.exists()) {
+                                    IconButton(
+                                        onClick = {
+                                            try {
+                                                val intent = Intent(Intent.ACTION_VIEW)
+                                                val uri = androidx.core.content.FileProvider.getUriForFile(
+                                                    context,
+                                                    "${context.packageName}.fileprovider",
+                                                    file
+                                                )
+                                                intent.setDataAndType(uri, context.contentResolver.getType(uri) ?: "*/*")
+                                                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                context.startActivity(intent)
+                                            } catch (e: Exception) {
+                                                Toast.makeText(context, "Cannot open file", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    ) {
+                                        Icon(Icons.Default.OpenInNew, contentDescription = "Open", tint = Blue, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 }
