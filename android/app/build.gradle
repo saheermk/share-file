@@ -8,6 +8,24 @@ def generateVersionCode() {
     return (System.currentTimeMillis() / 1000).toInteger()
 }
 
+// Helper to derive version name dynamically from latest git tag (e.g. v3.0.7 -> 3.0.7)
+def getAppVersionName() {
+    try {
+        def stdout = new ByteArrayOutputStream()
+        exec {
+            commandLine 'git', 'describe', '--tags', '--abbrev=0'
+            standardOutput = stdout
+        }
+        def tag = stdout.toString().trim()
+        if (tag.startsWith("v")) {
+            return tag.substring(1)
+        }
+        return tag.isEmpty() ? "3.0.7" : tag
+    } catch (Exception e) {
+        return "3.0.7"
+    }
+}
+
 android {
     namespace 'com.saheermk.sharefile'
     compileSdk 34
@@ -17,7 +35,7 @@ android {
         minSdk 26
         targetSdk 34
         versionCode generateVersionCode()
-        versionName "3.0.7"
+        versionName getAppVersionName()
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -53,6 +71,7 @@ android {
     }
     buildFeatures {
         compose true
+        buildConfig true
     }
     composeOptions {
         kotlinCompilerExtensionVersion '1.5.8'

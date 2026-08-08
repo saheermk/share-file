@@ -19,7 +19,7 @@ import java.util.Map;
  */
 public class WebInterface {
 
-    private static final String APP_LOGO = "/logo.png?v=3.0.7";
+    private static final String APP_LOGO = "/logo.png?v=" + BuildConfig.VERSION_NAME;
 
     private static final String TELEMETRY_JS = "<script>" +
             "async function sendTelemetry() {" +
@@ -377,11 +377,11 @@ public class WebInterface {
             +
             "async function clearHistoryWeb() { const res = await Swal.fire({ title: 'Clear History?', text: 'Delete all transfer history logs?', icon: 'warning', showCancelButton: true, confirmButtonText: 'Yes, Clear' }); if(res.isConfirmed) { await fetch('/api/history/clear', { method: 'POST' }); navigate('history', '', false); } }"
             +
-            "const APP_LOGO = '/logo.png?v=3.0.7';"
+            "const APP_LOGO = '/logo.png?v=" + BuildConfig.VERSION_NAME + "';"
             +
             "let dragCounter = 0; function clearDragOver() { dragCounter = 0; document.body.classList.remove('dragover'); }"
             +
-            "document.addEventListener('DOMContentLoaded', () => { console.log('Share File SPA v3.0.7 - Developed by saheermk'); loadSettings(); const params = new URLSearchParams(window.location.search); const view = window.location.pathname.substring(1) || 'home'; navigate(view === 'files' || view === 'apps' || view === 'gallery' || view === 'history' ? view : 'home', params.get('path') || '', false); ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(name => { window.addEventListener(name, e => { e.preventDefault(); e.stopPropagation(); }, false); }); window.addEventListener('dragenter', (e) => { if(e.dataTransfer && e.dataTransfer.types && Array.from(e.dataTransfer.types).includes('Files')) { dragCounter++; document.body.classList.add('dragover'); } }); window.addEventListener('dragleave', () => { dragCounter--; if(dragCounter <= 0) clearDragOver(); }); window.addEventListener('drop', e => { clearDragOver(); const files = e.dataTransfer ? e.dataTransfer.files : null; if(files && files.length) { if(state.view !== 'files') navigate('files', '', false); handleUpload(files); } }); window.addEventListener('dragend', clearDragOver); window.addEventListener('mouseleave', clearDragOver); });"
+            "document.addEventListener('DOMContentLoaded', () => { console.log('Share File SPA v" + BuildConfig.VERSION_NAME + " - Developed by saheermk'); loadSettings(); const params = new URLSearchParams(window.location.search); const view = window.location.pathname.substring(1) || 'home'; navigate(view === 'files' || view === 'apps' || view === 'gallery' || view === 'history' ? view : 'home', params.get('path') || '', false); ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(name => { window.addEventListener(name, e => { e.preventDefault(); e.stopPropagation(); }, false); }); window.addEventListener('dragenter', (e) => { if(e.dataTransfer && e.dataTransfer.types && Array.from(e.dataTransfer.types).includes('Files')) { dragCounter++; document.body.classList.add('dragover'); } }); window.addEventListener('dragleave', () => { dragCounter--; if(dragCounter <= 0) clearDragOver(); }); window.addEventListener('drop', e => { clearDragOver(); const files = e.dataTransfer ? e.dataTransfer.files : null; if(files && files.length) { if(state.view !== 'files') navigate('files', '', false); handleUpload(files); } }); window.addEventListener('dragend', clearDragOver); window.addEventListener('mouseleave', clearDragOver); });"
             +
             "window.toggleActionsMenu = toggleActionsMenu; window.navigate = navigate; window.goBack = goBack; window.toggleLayout = toggleLayout; window.changeSort = changeSort; window.toggleTheme = toggleTheme; window.toggleSelectMode = toggleSelectMode; window.selectAllItems = selectAllItems; window.clearSelection = clearSelection; window.downloadQueue = downloadQueue; window.downloadZip = downloadZip; window.showItemMenu = showItemMenu; window.op = op; window.showDetails = showDetails; window.preview = preview; window.setFilesFilter = setFilesFilter; window.setGalleryFilter = setGalleryFilter; window.setAppsFilter = setAppsFilter; window.cancelUpload = cancelUpload; window.filterItems = filterItems; window.clearHistoryWeb = clearHistoryWeb; "
             +
