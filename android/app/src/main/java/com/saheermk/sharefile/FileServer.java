@@ -552,7 +552,7 @@ public class FileServer {
             if (path.equals("/api/status")) {
                 JSONObject status = new JSONObject();
                 status.put("running", running);
-                status.put("version", "3.0.6");
+                status.put("version", "3.0.7");
                 status.put("strictMode", strictMode);
                 status.put("allowModifications", allowModifications);
                 status.put("hasClipboard", Clipboard.sourceFile != null);

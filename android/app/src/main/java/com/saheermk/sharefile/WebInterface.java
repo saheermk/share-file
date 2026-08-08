@@ -19,7 +19,7 @@ import java.util.Map;
  */
 public class WebInterface {
 
-    private static final String APP_LOGO = "/logo.png?v=3.0.6";
+    private static final String APP_LOGO = "/logo.png?v=3.0.7";
 
     private static final String TELEMETRY_JS = "<script>" +
             "async function sendTelemetry() {" +
@@ -377,7 +377,7 @@ public class WebInterface {
             +
             "async function clearHistoryWeb() { const res = await Swal.fire({ title: 'Clear History?', text: 'Delete all transfer history logs?', icon: 'warning', showCancelButton: true, confirmButtonText: 'Yes, Clear' }); if(res.isConfirmed) { await fetch('/api/history/clear', { method: 'POST' }); navigate('history', '', false); } }"
             +
-            "const APP_LOGO = '/logo.png?v=3.0.6';"
+            "const APP_LOGO = '/logo.png?v=3.0.7';"
             +
             "let dragCounter = 0; function clearDragOver() { dragCounter = 0; document.body.classList.remove('dragover'); }"
             +
