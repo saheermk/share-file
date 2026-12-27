@@ -982,6 +982,32 @@ class MainActivity : ComponentActivity() {
                                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/saheermk/share-file")))
                                     }
                                 )
+                                Spacer(Modifier.height(10.dp))
+                                OutlinedButton(
+                                    onClick = {
+                                        Toast.makeText(context, "Checking for updates...", Toast.LENGTH_SHORT).show()
+                                        chatScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                            val info = UpdateManager.checkForUpdates(context)
+                                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                                if (info != null) {
+                                                    updateInfo = info
+                                                    showUpdateDialog = true
+                                                } else {
+                                                    Toast.makeText(
+                                                        context,
+                                                        "You are on the latest version (${BuildConfig.VERSION_NAME})",
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                            }
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = Blue, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Check for Updates", color = Blue, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
 
