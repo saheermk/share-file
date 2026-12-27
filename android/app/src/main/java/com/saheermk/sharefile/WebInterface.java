@@ -215,6 +215,26 @@ public class WebInterface {
             ".pv-main { transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1); opacity: 1; transform: scale(1); }" +
             ".pv-main.switching { opacity: 0; transform: scale(0.95); }" +
             "@media (max-width: 600px) { .nav-btn { width: 32px; height: 32px; } }" +
+            ".chat-fab { position: fixed; bottom: 24px; right: 24px; width: 56px; height: 56px; border-radius: 50%; background: var(--accent, #6366f1); color: #fff; border: none; box-shadow: 0 6px 20px rgba(99,102,241,0.45); cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 22px; z-index: 9998; transition: transform 0.2s, box-shadow 0.2s; }" +
+            ".chat-fab:hover { transform: scale(1.08); box-shadow: 0 8px 24px rgba(99,102,241,0.6); }" +
+            ".chat-badge { position: absolute; top: -4px; right: -4px; background: #ef4444; color: #fff; font-size: 11px; font-weight: 700; min-width: 20px; height: 20px; border-radius: 10px; display: none; align-items: center; justify-content: center; padding: 0 5px; box-shadow: 0 2px 6px rgba(0,0,0,0.3); }" +
+            ".chat-box { position: fixed; bottom: 92px; right: 24px; width: 360px; max-width: calc(100vw - 32px); height: 480px; max-height: calc(100vh - 120px); background: var(--card, #1e293b); color: var(--text, #f8fafc); border: 1px solid var(--border, rgba(255,255,255,0.12)); border-radius: 18px; box-shadow: 0 16px 40px rgba(0,0,0,0.35); display: none; flex-direction: column; overflow: hidden; z-index: 9999; }" +
+            ".chat-box.open { display: flex; }" +
+            ".chat-header { padding: 14px 16px; background: var(--accent, #6366f1); color: #fff; display: flex; align-items: center; justify-content: space-between; font-weight: 700; font-size: 15px; }" +
+            ".chat-close { background: none; border: none; color: #fff; font-size: 18px; cursor: pointer; opacity: 0.85; padding: 4px; }" +
+            ".chat-close:hover { opacity: 1; }" +
+            ".chat-messages { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }" +
+            ".chat-msg { max-width: 82%; padding: 10px 12px; border-radius: 14px; font-size: 13.5px; line-height: 1.4; word-break: break-word; }" +
+            ".chat-msg.me { align-self: flex-end; background: var(--accent, #6366f1); color: #fff; border-bottom-right-radius: 4px; }" +
+            ".chat-msg.other { align-self: flex-start; background: var(--bg, rgba(148,163,184,0.15)); border: 1px solid var(--border, rgba(148,163,184,0.2)); border-bottom-left-radius: 4px; }" +
+            ".chat-meta { font-size: 10.5px; opacity: 0.72; margin-bottom: 4px; display: flex; justify-content: space-between; gap: 8px; }" +
+            ".chat-file-card { margin-top: 6px; padding: 8px 10px; border-radius: 10px; background: rgba(0,0,0,0.18); display: flex; align-items: center; gap: 10px; cursor: pointer; text-decoration: none; color: inherit; }" +
+            ".chat-file-card:hover { background: rgba(0,0,0,0.28); }" +
+            ".chat-input-area { padding: 10px 12px; border-top: 1px solid var(--border, rgba(255,255,255,0.1)); display: flex; align-items: center; gap: 8px; background: var(--card, #1e293b); }" +
+            ".chat-input { flex: 1; background: var(--bg, rgba(148,163,184,0.12)); color: var(--text, inherit); border: 1px solid var(--border, rgba(148,163,184,0.25)); border-radius: 20px; padding: 8px 14px; font-size: 13.5px; outline: none; }" +
+            ".chat-icon-btn { background: none; border: none; color: var(--text, inherit); opacity: 0.8; font-size: 18px; cursor: pointer; padding: 6px; border-radius: 50%; display: flex; align-items: center; justify-content: center; }" +
+            ".chat-icon-btn:hover { opacity: 1; background: rgba(148,163,184,0.15); }" +
+            ".chat-send-btn { background: var(--accent, #6366f1); color: #fff; border: none; width: 36px; height: 36px; border-radius: 50%; cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 15px; }" +
             "</style>";
 
     public static final String SPA_JS = "<script>" +
@@ -383,8 +403,18 @@ public class WebInterface {
             +
             "document.addEventListener('DOMContentLoaded', () => { console.log('Share File SPA v" + BuildConfig.VERSION_NAME + " - Developed by saheermk'); loadSettings(); const params = new URLSearchParams(window.location.search); const view = window.location.pathname.substring(1) || 'home'; navigate(view === 'files' || view === 'apps' || view === 'gallery' || view === 'history' ? view : 'home', params.get('path') || '', false); ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(name => { window.addEventListener(name, e => { e.preventDefault(); e.stopPropagation(); }, false); }); window.addEventListener('dragenter', (e) => { if(e.dataTransfer && e.dataTransfer.types && Array.from(e.dataTransfer.types).includes('Files')) { dragCounter++; document.body.classList.add('dragover'); } }); window.addEventListener('dragleave', () => { dragCounter--; if(dragCounter <= 0) clearDragOver(); }); window.addEventListener('drop', e => { clearDragOver(); const files = e.dataTransfer ? e.dataTransfer.files : null; if(files && files.length) { if(state.view !== 'files') navigate('files', '', false); handleUpload(files); } }); window.addEventListener('dragend', clearDragOver); window.addEventListener('mouseleave', clearDragOver); });"
             +
-            "window.toggleActionsMenu = toggleActionsMenu; window.navigate = navigate; window.goBack = goBack; window.toggleLayout = toggleLayout; window.changeSort = changeSort; window.toggleTheme = toggleTheme; window.toggleSelectMode = toggleSelectMode; window.selectAllItems = selectAllItems; window.clearSelection = clearSelection; window.downloadQueue = downloadQueue; window.downloadZip = downloadZip; window.showItemMenu = showItemMenu; window.op = op; window.showDetails = showDetails; window.preview = preview; window.setFilesFilter = setFilesFilter; window.setGalleryFilter = setGalleryFilter; window.setAppsFilter = setAppsFilter; window.cancelUpload = cancelUpload; window.filterItems = filterItems; window.clearHistoryWeb = clearHistoryWeb; "
-            +
+            "window.toggleActionsMenu = toggleActionsMenu; window.navigate = navigate; window.goBack = goBack; window.toggleLayout = toggleLayout; window.changeSort = changeSort; window.toggleTheme = toggleTheme; window.toggleSelectMode = toggleSelectMode; window.selectAllItems = selectAllItems; window.clearSelection = clearSelection; window.downloadQueue = downloadQueue; window.downloadZip = downloadZip; window.showItemMenu = showItemMenu; window.op = op; window.showDetails = showDetails; window.preview = preview; window.setFilesFilter = setFilesFilter; window.setGalleryFilter = setGalleryFilter; window.setAppsFilter = setAppsFilter; window.cancelUpload = cancelUpload; window.filterItems = filterItems; window.clearHistoryWeb = clearHistoryWeb; " +
+            "let chatState = { open: false, messages: [], lastTs: 0, unread: 0, sending: false };" +
+            "function escHtml(s) { return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;').replace(/'/g,'&#39;'); }" +
+            "function isImgFile(name) { return /\\.(png|jpe?g|gif|webp|bmp)$/i.test(name||''); }" +
+            "function toggleChat() { chatState.open = !chatState.open; const box = document.getElementById('chat-box'); if(box) box.classList.toggle('open', chatState.open); if(chatState.open) { chatState.unread = 0; updateChatBadge(); fetchChat(true); const inp = document.getElementById('chat-input'); if(inp) setTimeout(()=>inp.focus(), 100); } }" +
+            "function updateChatBadge() { const b = document.getElementById('chat-badge'); if(!b) return; if(chatState.unread > 0 && !chatState.open) { b.style.display = 'flex'; b.innerText = chatState.unread > 99 ? '99+' : chatState.unread; } else { b.style.display = 'none'; } }" +
+            "async function fetchChat(scroll) { try { const res = await fetch('/api/chat?since=' + chatState.lastTs); if(!res.ok) return; const data = await res.json(); if(data.messages && data.messages.length) { let added = false; data.messages.forEach(m => { if(!chatState.messages.some(x => x.id === m.id)) { chatState.messages.push(m); added = true; if(m.timestamp > chatState.lastTs) chatState.lastTs = m.timestamp; if(!chatState.open) chatState.unread++; } }); if(added) { renderChatMessages(scroll || chatState.open); updateChatBadge(); } } } catch(e) {} }" +
+            "function renderChatMessages(scroll) { const el = document.getElementById('chat-messages'); if(!el) return; if(!chatState.messages.length) { el.innerHTML = '<div style=\"text-align:center;opacity:0.5;margin:auto;font-size:13px\">No messages yet. Say hi or send any file!</div>'; return; } el.innerHTML = chatState.messages.map(m => { const isMe = m.senderType === 'client'; const time = new Date(m.timestamp).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}); let fileHtml = ''; if(m.hasFile) { const dlUrl = '/api/chat/download?id=' + encodeURIComponent(m.id); const imgHtml = isImgFile(m.fileName) ? `<img src='${dlUrl}&inline=1' style='max-width:100%;max-height:160px;border-radius:8px;margin-top:6px;display:block;object-fit:cover'>` : ''; fileHtml = `${imgHtml}<a class='chat-file-card' href='${dlUrl}' download='${escHtml(m.fileName)}'><i class='fa-solid fa-file-arrow-down' style='font-size:18px'></i><div style='flex:1;min-width:0'><div style='font-weight:600;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'>${escHtml(m.fileName)}</div><div style='font-size:11px;opacity:0.75'>${humanSize(m.fileSize||0)}</div></div></a>`; } return `<div class='chat-msg ${isMe?'me':'other'}'><div class='chat-meta'><span>${escHtml(m.sender)}</span><span>${time}</span></div>${m.text ? `<div>${escHtml(m.text)}</div>` : ''}${fileHtml}</div>`; }).join(''); if(scroll) el.scrollTop = el.scrollHeight; }" +
+            "function setChatSending(v) { chatState.sending = v; const btn = document.querySelector('.chat-send-btn'); if(btn) btn.innerHTML = v ? '<i class=\"fa-solid fa-spinner fa-spin\"></i>' : '<i class=\"fa-solid fa-paper-plane\"></i>'; }" +
+            "async function sendChatText() { const inp = document.getElementById('chat-input'); if(!inp) return; const txt = inp.value.trim(); if(!txt || chatState.sending) return; setChatSending(true); inp.value = ''; try { await fetch('/api/chat', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ text: txt }) }); await fetchChat(true); } catch(e) {} setChatSending(false); }" +
+            "async function sendChatFile(files) { if(!files || !files.length || chatState.sending) return; setChatSending(true); const inp = document.getElementById('chat-input'); const txt = inp ? inp.value.trim() : ''; if(inp) inp.value = ''; const fd = new FormData(); if(txt) fd.append('text', txt); fd.append('file', files[0]); try { await fetch('/api/chat', { method: 'POST', body: fd }); await fetchChat(true); } catch(e) {} document.getElementById('chat-file-input').value = ''; setChatSending(false); }" +
+            "window.toggleChat = toggleChat; window.sendChatText = sendChatText; window.sendChatFile = sendChatFile; setInterval(()=>fetchChat(false), 2500);" +
             "</script>";
 
     public static String buildSpaShell() {
@@ -398,7 +428,17 @@ public class WebInterface {
                 .append("<title>Share File</title>")
                 .append(CSS).append(SPA_JS)
                 .append("</head><body><div id='root'>")
-                .append("<script>initTheme();</script></div></body></html>");
+                .append("<script>initTheme();</script></div>")
+                .append("<button class='chat-fab' onclick='toggleChat()' title='Chat'><i class='fa-solid fa-comments'></i><span id='chat-badge' class='chat-badge'>0</span></button>")
+                .append("<div id='chat-box' class='chat-box'>")
+                .append("<div class='chat-header'><span><i class='fa-solid fa-comments' style='margin-right:8px'></i>Chat</span><button class='chat-close' onclick='toggleChat()'><i class='fa-solid fa-xmark'></i></button></div>")
+                .append("<div id='chat-messages' class='chat-messages'><div style='text-align:center;opacity:0.5;margin:auto;font-size:13px'>No messages yet. Say hi or send any file!</div></div>")
+                .append("<div class='chat-input-area'>")
+                .append("<input type='file' id='chat-file-input' style='display:none' onchange='sendChatFile(this.files)'>")
+                .append("<button class='chat-icon-btn' onclick=\"document.getElementById('chat-file-input').click()\" title='Attach any file'><i class='fa-solid fa-paperclip'></i></button>")
+                .append("<input type='text' id='chat-input' class='chat-input' placeholder='Type a message...' onkeydown=\"if(event.key==='Enter')sendChatText()\">")
+                .append("<button class='chat-send-btn' onclick='sendChatText()' title='Send'><i class='fa-solid fa-paper-plane'></i></button>")
+                .append("</div></div></body></html>");
         return injectTelemetry(sb.toString());
     }
 

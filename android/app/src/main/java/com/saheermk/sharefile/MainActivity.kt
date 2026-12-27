@@ -213,6 +213,74 @@ class MainActivity : ComponentActivity() {
         // Update State
         var updateInfo by remember { mutableStateOf<UpdateManager.UpdateInfo?>(null) }
         var showUpdateDialog by remember { mutableStateOf(false) }
+        var showChatDialog by remember { mutableStateOf(false) }
+        var chatVersionState by remember { mutableStateOf(FileServer.chatVersion.get()) }
+        var lastSeenChatVersion by remember { mutableStateOf(FileServer.chatVersion.get()) }
+        var chatInputText by remember { mutableStateOf("") }
+
+        LaunchedEffect(Unit) {
+            while (true) {
+                val v = FileServer.chatVersion.get()
+                if (v != chatVersionState) {
+                    chatVersionState = v
+                    if (showChatDialog) {
+                        lastSeenChatVersion = v
+                    }
+                }
+                kotlinx.coroutines.delay(1500)
+            }
+        }
+
+        val chatScope = rememberCoroutineScope()
+        val chatFileLauncher = rememberLauncherForActivityResult(
+            contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+        ) { uri: Uri? ->
+            if (uri != null) {
+                val pendingText = chatInputText.trim()
+                chatInputText = ""
+                chatScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    try {
+                        val cr = context.contentResolver
+                        var fileName = "file"
+                        cr.query(uri, null, null, null, null)?.use { cursor ->
+                            val nameIdx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                            if (cursor.moveToFirst() && nameIdx >= 0) {
+                                fileName = cursor.getString(nameIdx) ?: "file"
+                            }
+                        }
+                        fileName = fileName.replace(Regex("[/\\\\:*?\"<>|\\r\\n]"), "_")
+                        val msgId = java.util.UUID.randomUUID().toString()
+                        val chatDir = File(context.filesDir, "chat_files")
+                        if (!chatDir.exists()) chatDir.mkdirs()
+                        val destFile = File(chatDir, "${msgId}_$fileName")
+                        cr.openInputStream(uri)?.use { input ->
+                            destFile.outputStream().use { output ->
+                                input.copyTo(output)
+                            }
+                        }
+                        val msg = FileServer.ChatMessage(
+                            msgId,
+                            "Host",
+                            "host",
+                            pendingText,
+                            System.currentTimeMillis(),
+                            fileName,
+                            destFile.length(),
+                            destFile.absolutePath
+                        )
+                        FileServer.addChatMessage(msg)
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            chatVersionState = FileServer.chatVersion.get()
+                            lastSeenChatVersion = chatVersionState
+                        }
+                    } catch (e: Exception) {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            Toast.makeText(context, "Failed to send file: ${e.message}", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+        }
 
         
         // Periodic Status Refresh
@@ -1436,6 +1504,261 @@ class MainActivity : ComponentActivity() {
                                 tint = if (isHelpSelected) Blue else TextColor.copy(alpha = 0.6f),
                                 modifier = Modifier.size(22.dp)
                             )
+                        }
+                    }
+                }
+
+                // ─── Floating Chat Button (Right Bottom Corner, All Tabs) ─────────
+                val unreadChat = (chatVersionState - lastSeenChatVersion).coerceAtLeast(0)
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 20.dp, bottom = 92.dp)
+                ) {
+                    FloatingActionButton(
+                        onClick = {
+                            showChatDialog = true
+                            lastSeenChatVersion = chatVersionState
+                        },
+                        containerColor = Blue,
+                        contentColor = Color.White,
+                        shape = CircleShape,
+                        modifier = Modifier.size(54.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Chat,
+                            contentDescription = "Chat",
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    if (unreadChat > 0 && !showChatDialog) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = 2.dp, y = (-2).dp)
+                                .size(20.dp)
+                                .background(Color(0xFFEF4444), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (unreadChat > 99) "99+" else unreadChat.toString(),
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                if (showChatDialog) {
+                    Dialog(onDismissRequest = { showChatDialog = false }) {
+                        val messages = remember(chatVersionState) { FileServer.chatMessages.toList() }
+                        val listState = rememberLazyListState()
+                        LaunchedEffect(messages.size) {
+                            if (messages.isNotEmpty()) {
+                                listState.animateScrollToItem(messages.size - 1)
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = if (isDark) Color(0xFF1E222A) else Color.White,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 380.dp, max = 560.dp)
+                        ) {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                // Header
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(Blue)
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.Chat, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Chat", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                    }
+                                    IconButton(onClick = { showChatDialog = false }, modifier = Modifier.size(28.dp)) {
+                                        Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+                                    }
+                                }
+
+                                // Messages
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (messages.isEmpty()) {
+                                        item {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillParentMaxSize()
+                                                    .padding(24.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    "No messages yet. Say hi or send any file!",
+                                                    color = TextColor.copy(alpha = 0.5f),
+                                                    fontSize = 13.sp
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        items(messages, key = { it.id }) { msg ->
+                                            val isMe = msg.senderType == "host"
+                                            val timeStr = remember(msg.timestamp) {
+                                                java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                                                    .format(java.util.Date(msg.timestamp))
+                                            }
+                                            Column(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
+                                            ) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(
+                                                        topStart = 14.dp,
+                                                        topEnd = 14.dp,
+                                                        bottomStart = if (isMe) 14.dp else 4.dp,
+                                                        bottomEnd = if (isMe) 4.dp else 14.dp
+                                                    ),
+                                                    color = if (isMe) Blue else (if (isDark) Color(0xFF2B303B) else Color(0xFFF1F5F9)),
+                                                    modifier = Modifier.widthIn(max = 260.dp)
+                                                ) {
+                                                    Column(modifier = Modifier.padding(10.dp)) {
+                                                        Text(
+                                                            "${msg.sender} • $timeStr",
+                                                            fontSize = 10.sp,
+                                                            color = if (isMe) Color.White.copy(alpha = 0.75f) else TextColor.copy(alpha = 0.6f)
+                                                        )
+                                                        if (!msg.text.isNullOrEmpty()) {
+                                                            Spacer(Modifier.height(3.dp))
+                                                            Text(
+                                                                msg.text,
+                                                                fontSize = 13.5.sp,
+                                                                color = if (isMe) Color.White else TextColor
+                                                            )
+                                                        }
+                                                        if (!msg.fileName.isNullOrEmpty()) {
+                                                            Spacer(Modifier.height(6.dp))
+                                                            Surface(
+                                                                shape = RoundedCornerShape(10.dp),
+                                                                color = Color.Black.copy(alpha = 0.15f),
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .clickable {
+                                                                        val srcPath = msg.storedFilePath
+                                                                        if (srcPath != null) {
+                                                                            chatScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                                                                try {
+                                                                                    val src = File(srcPath)
+                                                                                    val dlDir = File(
+                                                                                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                                                                                        "ShareFileChat"
+                                                                                    )
+                                                                                    if (!dlDir.exists()) dlDir.mkdirs()
+                                                                                    val outFile = File(dlDir, msg.fileName)
+                                                                                    src.copyTo(outFile, overwrite = true)
+                                                                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                                                                        Toast.makeText(context, "Saved to Downloads/ShareFileChat/${msg.fileName}", Toast.LENGTH_SHORT).show()
+                                                                                    }
+                                                                                } catch (e: Exception) {
+                                                                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                                                                        Toast.makeText(context, "Save failed: ${e.message}", Toast.LENGTH_SHORT).show()
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                            ) {
+                                                                Row(
+                                                                    modifier = Modifier.padding(8.dp),
+                                                                    verticalAlignment = Alignment.CenterVertically
+                                                                ) {
+                                                                    Icon(
+                                                                        Icons.Default.AttachFile,
+                                                                        contentDescription = null,
+                                                                        tint = if (isMe) Color.White else Blue,
+                                                                        modifier = Modifier.size(18.dp)
+                                                                    )
+                                                                    Spacer(Modifier.width(6.dp))
+                                                                    Column(modifier = Modifier.weight(1f)) {
+                                                                        Text(
+                                                                            msg.fileName,
+                                                                            fontSize = 12.sp,
+                                                                            fontWeight = FontWeight.SemiBold,
+                                                                            maxLines = 1,
+                                                                            overflow = TextOverflow.Ellipsis,
+                                                                            color = if (isMe) Color.White else TextColor
+                                                                        )
+                                                                        Text(
+                                                                            "${msg.fileSize / 1024} KB",
+                                                                            fontSize = 10.sp,
+                                                                            color = if (isMe) Color.White.copy(alpha = 0.75f) else TextColor.copy(alpha = 0.6f)
+                                                                        )
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Input Row
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(if (isDark) Color(0xFF161920) else Color(0xFFF8FAFC))
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    IconButton(onClick = { chatFileLauncher.launch(arrayOf("*/*")) }) {
+                                        Icon(Icons.Default.AttachFile, contentDescription = "Attach any file", tint = Blue)
+                                    }
+                                    OutlinedTextField(
+                                        value = chatInputText,
+                                        onValueChange = { chatInputText = it },
+                                        placeholder = { Text("Type a message...", fontSize = 13.sp) },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(24.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    IconButton(
+                                        onClick = {
+                                            val txt = chatInputText.trim()
+                                            if (txt.isNotEmpty()) {
+                                                FileServer.addChatMessage(
+                                                    FileServer.ChatMessage(
+                                                        java.util.UUID.randomUUID().toString(),
+                                                        "Host",
+                                                        "host",
+                                                        txt,
+                                                        System.currentTimeMillis(),
+                                                        null,
+                                                        0L,
+                                                        null
+                                                    )
+                                                )
+                                                chatInputText = ""
+                                                chatVersionState = FileServer.chatVersion.get()
+                                                lastSeenChatVersion = chatVersionState
+                                            }
+                                        }
+                                    ) {
+                                        Icon(Icons.Default.Send, contentDescription = "Send", tint = Blue)
+                                    }
+                                }
+                            }
                         }
                     }
                 }

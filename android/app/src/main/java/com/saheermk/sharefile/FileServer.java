@@ -42,6 +42,63 @@ public class FileServer {
             serverLogs.remove(0);
     }
 
+    public static class ChatMessage {
+        public final String id;
+        public final String sender;
+        public final String senderType; // "host" or "client"
+        public final String text;
+        public final long timestamp;
+        public final String fileName;
+        public final long fileSize;
+        public final String storedFilePath;
+
+        public ChatMessage(String id, String sender, String senderType, String text, long timestamp,
+                String fileName, long fileSize, String storedFilePath) {
+            this.id = id;
+            this.sender = sender;
+            this.senderType = senderType;
+            this.text = text;
+            this.timestamp = timestamp;
+            this.fileName = fileName;
+            this.fileSize = fileSize;
+            this.storedFilePath = storedFilePath;
+        }
+
+        public JSONObject toJson() throws Exception {
+            JSONObject obj = new JSONObject();
+            obj.put("id", id);
+            obj.put("sender", sender);
+            obj.put("senderType", senderType);
+            obj.put("text", text != null ? text : "");
+            obj.put("timestamp", timestamp);
+            if (fileName != null && !fileName.isEmpty()) {
+                obj.put("fileName", fileName);
+                obj.put("fileSize", fileSize);
+                obj.put("hasFile", true);
+            } else {
+                obj.put("hasFile", false);
+            }
+            return obj;
+        }
+    }
+
+    public static final List<ChatMessage> chatMessages = new CopyOnWriteArrayList<>();
+    public static final AtomicInteger chatVersion = new AtomicInteger(0);
+
+    public static void addChatMessage(ChatMessage msg) {
+        chatMessages.add(msg);
+        if (chatMessages.size() > 500) {
+            ChatMessage removed = chatMessages.remove(0);
+            if (removed != null && removed.storedFilePath != null) {
+                try {
+                    new File(removed.storedFilePath).delete();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        chatVersion.incrementAndGet();
+    }
+
     private final int port;
     private final Context context;
     private File rootDir;
@@ -566,6 +623,12 @@ public class FileServer {
                 auth.put("passwordEnabled", passwordEnabled);
                 status.put("auth", auth);
                 sendJson(out, status);
+
+            } else if (path.equals("/api/chat")) {
+                handleChatGet(out, query);
+
+            } else if (path.equals("/api/chat/download")) {
+                handleChatDownload(out, query);
 
             } else if (path.equals("/api/files")) {
                 String relPath = getQueryParam(query, "path");
@@ -1801,6 +1864,296 @@ public class FileServer {
             out.write("Connection: close\r\n\r\n".getBytes("UTF-8"));
         } catch (Exception e) {
             sendError(out, 400, "Bad Request");
+        }
+    }
+
+    // ─── Chat API Handlers ───────────────────────────────────────────────────
+
+    private void handleChatGet(OutputStream out, String query) throws IOException {
+        try {
+            long since = 0;
+            String sinceStr = getQueryParam(query, "since");
+            if (sinceStr != null && !sinceStr.isEmpty()) {
+                try {
+                    since = Long.parseLong(sinceStr);
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            JSONArray arr = new JSONArray();
+            for (ChatMessage m : chatMessages) {
+                if (m.timestamp >= since) {
+                    arr.put(m.toJson());
+                }
+            }
+            JSONObject res = new JSONObject();
+            res.put("messages", arr);
+            res.put("version", chatVersion.get());
+            sendJson(out, res);
+        } catch (Exception e) {
+            sendError(out, 500, "Failed to load chat");
+        }
+    }
+
+    private void handleChatDownload(OutputStream out, String query) throws IOException {
+        String id = getQueryParam(query, "id");
+        if (id == null || id.isEmpty()) {
+            sendError(out, 400, "Missing id");
+            return;
+        }
+        ChatMessage target = null;
+        for (ChatMessage m : chatMessages) {
+            if (id.equals(m.id)) {
+                target = m;
+                break;
+            }
+        }
+        if (target == null || target.storedFilePath == null) {
+            sendError(out, 404, "File not found");
+            return;
+        }
+        File file = new File(target.storedFilePath);
+        if (!file.exists() || !file.isFile()) {
+            sendError(out, 404, "File not found on disk");
+            return;
+        }
+
+        String inline = getQueryParam(query, "inline");
+        String mime = guessMime(target.fileName != null ? target.fileName : file.getName());
+        String disposition = "1".equals(inline) ? "inline" : "attachment";
+        String safeName = (target.fileName != null ? target.fileName : file.getName()).replace("\"", "_");
+
+        StringBuilder hdr = new StringBuilder();
+        hdr.append("HTTP/1.1 200 OK\r\n");
+        hdr.append("Content-Type: ").append(mime).append("\r\n");
+        hdr.append("Content-Length: ").append(file.length()).append("\r\n");
+        hdr.append("Content-Disposition: ").append(disposition).append("; filename=\"").append(safeName).append("\"\r\n");
+        hdr.append("Cache-Control: no-cache\r\n");
+        hdr.append("Connection: close\r\n\r\n");
+        out.write(hdr.toString().getBytes("UTF-8"));
+
+        try (FileInputStream fis = new FileInputStream(file)) {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = fis.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+        }
+        out.flush();
+    }
+
+    private void handleChatPost(OutputStream out, String contentType, InputStream body,
+            long contentLength, String clientIp) throws IOException {
+        try {
+            String msgId = UUID.randomUUID().toString();
+            long now = System.currentTimeMillis();
+            String sender = (clientIp != null && !clientIp.isEmpty()) ? clientIp : "Web";
+            String text = "";
+            String fileName = null;
+            long fileSize = 0;
+            String storedPath = null;
+
+            if (contentType != null && contentType.toLowerCase().contains("application/json")) {
+                int len = (int) Math.min(contentLength, 1024 * 1024);
+                byte[] buf = new byte[len];
+                int read = 0;
+                while (read < len) {
+                    int r = body.read(buf, read, len - read);
+                    if (r == -1) break;
+                    read += r;
+                }
+                JSONObject obj = new JSONObject(new String(buf, 0, read, "UTF-8"));
+                text = obj.optString("text", "").trim();
+                String s = obj.optString("sender", "").trim();
+                if (!s.isEmpty()) sender = s;
+            } else if (contentType != null && contentType.toLowerCase().contains("multipart/form-data")) {
+                String boundary = null;
+                for (String part : contentType.split(";")) {
+                    part = part.trim();
+                    if (part.startsWith("boundary=")) {
+                        boundary = part.substring("boundary=".length()).trim();
+                        if (boundary.startsWith("\"") && boundary.endsWith("\"")) {
+                            boundary = boundary.substring(1, boundary.length() - 1);
+                        }
+                        break;
+                    }
+                }
+                if (boundary == null) {
+                    sendError(out, 400, "No boundary");
+                    return;
+                }
+
+                byte[] boundBytes = ("--" + boundary).getBytes("UTF-8");
+                File chatDir = new File(context.getFilesDir(), "chat_files");
+                if (!chatDir.exists()) chatDir.mkdirs();
+
+                final long maxBytes = contentLength > 0 ? contentLength : Long.MAX_VALUE;
+                InputStream boundedBody = new InputStream() {
+                    long rem = maxBytes;
+                    @Override
+                    public int read() throws IOException {
+                        if (rem <= 0) return -1;
+                        int r = body.read();
+                        if (r != -1) rem--;
+                        return r;
+                    }
+                    @Override
+                    public int read(byte[] b, int off, int len) throws IOException {
+                        if (rem <= 0) return -1;
+                        int toRead = (int) Math.min(len, rem);
+                        int r = body.read(b, off, toRead);
+                        if (r != -1) rem -= r;
+                        return r;
+                    }
+                };
+                PushbackInputStream pin = new PushbackInputStream(boundedBody, boundBytes.length + 16);
+
+                // Skip preamble until first boundary
+                readUntilBoundary(pin, boundBytes, new ByteArrayOutputStream());
+
+                while (true) {
+                    // Check if "--" follows boundary (end of multipart)
+                    int b1 = pin.read();
+                    int b2 = pin.read();
+                    if (b1 == -1 || b2 == -1) break;
+                    if (b1 == '-' && b2 == '-') break;
+                    // Otherwise should be \r\n
+                    if (!(b1 == '\r' && b2 == '\n')) {
+                        if (b2 != -1) pin.unread(b2);
+                        if (b1 != -1) pin.unread(b1);
+                    }
+
+                    // Read part headers
+                    ByteArrayOutputStream hBuf = new ByteArrayOutputStream();
+                    int state = 0;
+                    int hb;
+                    while ((hb = pin.read()) != -1) {
+                        hBuf.write(hb);
+                        if (hb == '\r' && (state == 0 || state == 2)) state++;
+                        else if (hb == '\n' && state == 1) state++;
+                        else if (hb == '\n' && state == 3) break;
+                        else state = 0;
+                    }
+                    if (hb == -1) break;
+
+                    String partHeaders = hBuf.toString("UTF-8");
+                    String partName = extractHeaderParam(partHeaders, "name");
+                    String partFileName = extractHeaderParam(partHeaders, "filename");
+
+                    if (partFileName != null && !partFileName.isEmpty()) {
+                        String cleanName = new File(partFileName).getName().replaceAll("[/\\\\:*?\"<>|\\r\\n]", "_");
+                        if (cleanName.isEmpty() || cleanName.equals(".") || cleanName.equals("..")) {
+                            cleanName = "file";
+                        }
+                        File destFile = new File(chatDir, msgId + "_" + cleanName);
+                        try (FileOutputStream fos = new FileOutputStream(destFile)) {
+                            readUntilBoundary(pin, boundBytes, fos);
+                        }
+                        fileName = cleanName;
+                        fileSize = destFile.length();
+                        storedPath = destFile.getAbsolutePath();
+                    } else {
+                        ByteArrayOutputStream valBuf = new ByteArrayOutputStream();
+                        readUntilBoundary(pin, boundBytes, valBuf);
+                        String val = valBuf.toString("UTF-8");
+                        if ("text".equals(partName)) {
+                            text = val.trim();
+                        } else if ("sender".equals(partName) && !val.trim().isEmpty()) {
+                            sender = val.trim();
+                        }
+                    }
+                }
+            } else {
+                sendError(out, 400, "Unsupported Content-Type");
+                return;
+            }
+
+            if (text.isEmpty() && fileName == null) {
+                sendError(out, 400, "Empty message");
+                return;
+            }
+
+            ChatMessage msg = new ChatMessage(msgId, sender, "client", text, now, fileName, fileSize, storedPath);
+            addChatMessage(msg);
+            if (listener != null) {
+                listener.onLog("Chat from " + sender + (fileName != null ? " [File: " + fileName + "]" : ": " + text));
+            }
+
+            JSONObject res = new JSONObject();
+            res.put("ok", true);
+            res.put("message", msg.toJson());
+            sendJson(out, res);
+        } catch (Exception e) {
+            sendError(out, 500, "Chat error: " + e.getMessage());
+        }
+    }
+
+    private String extractHeaderParam(String headers, String param) {
+        String key = param + "=\"";
+        int idx = headers.indexOf(key);
+        if (idx == -1) return null;
+        int start = idx + key.length();
+        int end = headers.indexOf("\"", start);
+        if (end == -1) return null;
+        return headers.substring(start, end);
+    }
+
+    private void readUntilBoundary(PushbackInputStream pin, byte[] boundary, OutputStream dest) throws IOException {
+        // Boundary is preceded by \r\n
+        byte[] fullBound = new byte[boundary.length + 2];
+        fullBound[0] = '\r';
+        fullBound[1] = '\n';
+        System.arraycopy(boundary, 0, fullBound, 2, boundary.length);
+
+        ByteArrayOutputStream pending = new ByteArrayOutputStream();
+        int b;
+        int matchIdx = 0;
+        boolean firstPass = true;
+        while ((b = pin.read()) != -1) {
+            if (firstPass && matchIdx == 0 && b == boundary[0]) {
+                // Handle case where boundary has no leading \r\n (very first boundary)
+                byte[] check = new byte[boundary.length];
+                check[0] = (byte) b;
+                int n = 1;
+                while (n < boundary.length) {
+                    int r = pin.read();
+                    if (r == -1) break;
+                    check[n++] = (byte) r;
+                }
+                if (n == boundary.length && Arrays.equals(check, boundary)) {
+                    return;
+                } else {
+                    for (int i = n - 1; i >= 1; i--) {
+                        pin.unread(check[i] & 0xFF);
+                    }
+                }
+            }
+            firstPass = false;
+
+            if (b == (fullBound[matchIdx] & 0xFF)) {
+                pending.write(b);
+                matchIdx++;
+                if (matchIdx == fullBound.length) {
+                    return;
+                }
+            } else {
+                if (matchIdx > 0) {
+                    byte[] pBytes = pending.toByteArray();
+                    dest.write(pBytes, 0, pBytes.length);
+                    pending.reset();
+                    matchIdx = 0;
+                    if (b == (fullBound[0] & 0xFF)) {
+                        pending.write(b);
+                        matchIdx = 1;
+                    } else {
+                        dest.write(b);
+                    }
+                } else {
+                    dest.write(b);
+                }
+            }
+        }
+        if (pending.size() > 0) {
+            dest.write(pending.toByteArray());
         }
     }
 }
