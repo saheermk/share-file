@@ -1918,7 +1918,7 @@ public class FileServer {
         }
 
         String inline = getQueryParam(query, "inline");
-        String mime = guessMime(target.fileName != null ? target.fileName : file.getName());
+        String mime = getMimeType(target.fileName != null ? target.fileName : file.getName());
         String disposition = "1".equals(inline) ? "inline" : "attachment";
         String safeName = (target.fileName != null ? target.fileName : file.getName()).replace("\"", "_");
 
