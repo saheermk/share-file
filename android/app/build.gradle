@@ -45,12 +45,13 @@ android {
 
     signingConfigs {
         release {
-            // Template for production signing. 
-            // Replace with your real keystore path and passwords.
-            // storeFile file('release-key.jks')
-            // storePassword 'your_password'
-            // keyAlias 'your_alias'
-            // keyPassword 'your_password'
+            def ksPath = System.getenv("KEYSTORE_FILE")
+            if (ksPath != null && !ksPath.isEmpty() && file(ksPath).exists()) {
+                storeFile file(ksPath)
+                storePassword System.getenv("KEYSTORE_PASSWORD")
+                keyAlias System.getenv("KEY_ALIAS")
+                keyPassword System.getenv("KEY_PASSWORD")
+            }
         }
     }
 
@@ -58,8 +59,12 @@ android {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            // Use release config if available, otherwise fallback to debug signature
-            signingConfig signingConfigs.debug
+            def ksPath = System.getenv("KEYSTORE_FILE")
+            if (ksPath != null && !ksPath.isEmpty() && file(ksPath).exists()) {
+                signingConfig signingConfigs.release
+            } else {
+                signingConfig signingConfigs.debug
+            }
         }
     }
     compileOptions {
